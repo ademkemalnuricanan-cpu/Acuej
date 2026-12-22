@@ -1,0 +1,1494 @@
+-- Fuhriz Delta Edition v3 | Gelistirilmis GK Dogrulugu & Hata Duzeltmeleri
+
+local env = (type(getgenv) == "function" and getgenv()) or _G
+if env.Fuhriz and type(env.Fuhriz.Unload) == "function" then
+    pcall(function() env.Fuhriz:Unload() end)
+end
+
+local function safeGetService(name)
+    local ok, svc = pcall(function() return game:GetService(name) end)
+    if not ok or not svc then return nil end
+    if type(cloneref) == "function" then
+        local okRef, ref = pcall(cloneref, svc)
+        if okRef and ref then return ref end
+    end
+    return svc
+end
+
+local Players = safeGetService("Players")
+local RunService = safeGetService("RunService")
+local UserInputService = safeGetService("UserInputService")
+local VirtualInputManager = safeGetService("VirtualInputManager")
+local StarterGui = safeGetService("StarterGui")
+local LocalPlayer = Players and Players.LocalPlayer
+
+if not LocalPlayer or not RunService or not UserInputService then
+    warn("[Fuhriz] Gerekli Roblox servisleri alinamadi.")
+    return
+end
+
+local function notify(title, text, duration)
+    pcall(function()
+        if StarterGui then
+            StarterGui:SetCore("SendNotification", {
+                Title = title,
+                Text = text,
+                Duration = duration or 4
+            })
+        end
+    end)
+end
+
+local function safeGuiParent()
+    if type(gethui) == "function" then
+        local ok, g = pcall(gethui)
+        if ok and g then return g end
+    end
+    local core = safeGetService("CoreGui")
+    if core then
+        local okTest = pcall(function() local _ = core.Name end)
+        if okTest then return core end
+    end
+    return LocalPlayer:FindFirstChildOfClass("PlayerGui")
+end
+
+local function isFinite(n)
+    return type(n) == "number" and n == n and n > -math.huge and n < math.huge
+end
+
+local function isValidVec(v)
+    return typeof(v) == "Vector3" and isFinite(v.X) and isFinite(v.Y) and isFinite(v.Z)
+end
+
+local function safeUnit(v)
+    local mag = v.Magnitude
+    if mag < 1e-4 then return nil end
+    return v / mag
+end
+
+local function normalizeChoice(val)
+    if type(val) == "table" then
+        return val.Value or val.Title or val[1]
+    end
+    return val
+end
+
+local KEY_OPTIONS = {
+    None = nil,
+    Space = Enum.KeyCode.Space,
+    Q = Enum.KeyCode.Q,
+    Z = Enum.KeyCode.Z,
+    E = Enum.KeyCode.E,
+    F = Enum.KeyCode.F,
+    R = Enum.KeyCode.R,
+}
+
+-- ==================== DURUM & AYARLAR ====================
+local Fuhriz = {
+    Alive = true,
+    Version = "3.0-Delta",
+    Connections = {},
+    Highlights = {},
+    PlayerTags = {},
+    Stats = {
+        KickAttempts = 0,
+        TackleAttempts = 0,
+        SlideAttempts = 0,
+        GKMoves = 0,
+        GKDives = 0,
+        GKHighJumps = 0,
+    },
+    GKDebug = {
+        Status = "Idle",
+        SpeedSource = "None",
+        Speed = 0,
+        ETA = nil,
+        OnTarget = false,
+        Curved = false,
+        OwnGoalX = nil,
+    },
+}
+env.Fuhriz = Fuhriz
+
+local settings = {
+    -- Ball
+    BallESP = false,
+    BallDistance = false,
+    BallSpeedTag = false,
+    AutoKick = false,
+    KickOnlyOffense = false,
+    KickRange = 5,
+    ShootRange = 35,
+    KickCooldown = 1.0,
+    KickHold = 0.3,
+    CurveStyle = "Normal",
+    KickKey = Enum.KeyCode.Space,
+
+    -- Players
+    PlayerESP = false,
+    OpponentsOnly = false,
+    TeamColorESP = true,
+    CarrierHighlight = true,
+    PlayerDistanceTags = false,
+    MaxESPHighlights = 20,
+
+    -- Assist
+    AutoTackle = false,
+    TackleRange = 7,
+    TackleCooldown = 0.8,
+    TackleKey = Enum.KeyCode.Z,
+    AutoSlide = false,
+    SlideLead = true,
+    SlideSeekRange = 24,
+    SlideTriggerRange = 5,
+    SlideCooldown = 1.4,
+    SlideKey = Enum.KeyCode.Q,
+    AutoSprint = false,
+    SprintRange = 35,
+    SprintKey = Enum.KeyCode.LeftShift,
+    InfiniteStamina = false,
+
+    -- GK Dogrulugu
+    AutoGK = false,
+    GKIgnoreRole = false,
+    InvertGoalSide = false,
+    GKAutoPosition = false,
+    GKLockGoalLine = true,
+    GKCurvePredict = true,
+    GKCurveWeight = 0.45,
+    GKDrag = 0.2,
+    GKVisuals = true,
+    GKAutoDive = false,
+    GKAutoCatch = true,
+    GKRange = 55,
+    GKGoalHalfWidth = 18,
+    GKStandOff = 6,
+    GKMaxPredictTime = 1.6,
+    GKDeadzone = 1.0,
+    GKDiveWindow = 0.42,
+    GKDiveThreshold = 4.5,
+    GKJumpHeight = 4.5,
+    GKDiveKeyName = "None",
+    GKJumpKeyName = "Space",
+
+    -- Genel
+    GoalX = 191,
+    MobileButton = true,
+
+    -- Renkler
+    BallColor = Color3.fromRGB(255, 205, 55),
+    OpponentColor = Color3.fromRGB(255, 75, 75),
+    TeammateColor = Color3.fromRGB(70, 175, 255),
+    CarrierColor = Color3.fromRGB(255, 190, 40),
+    PlayerColor = Color3.fromRGB(80, 175, 255),
+}
+Fuhriz.Settings = settings
+
+local originalUnlimitedStamina = LocalPlayer:GetAttribute("UnlimitedStamina")
+local isTouchDevice = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+local Cache = {
+    Body = nil,
+    Ball = nil,
+    Footballers = {},
+    BallHistory = {},
+    SmoothedVel = Vector3.zero,
+    CurveAccelXZ = Vector3.zero,
+    MinBallY = nil,
+    LastBallScan = 0,
+    LastPos = nil,
+    LastTime = 0,
+}
+
+local Cooldowns = {
+    Tackle = 0,
+    Kick = 0,
+    Slide = 0,
+    Dive = 0,
+    Jump = 0,
+    StaminaCheck = 0,
+    FastTick = 0,
+    StdTick = 0,
+    SlowTick = 0,
+    LastErrPrint = 0,
+}
+
+local Visuals = {
+    Folder = nil,
+    PredSphere = nil,
+    PredLine = nil,
+    PredGui = nil,
+    PredText = nil,
+    BallLabel = nil,
+    BallText = nil,
+    MobileGui = nil,
+    MobileDot = nil,
+}
+
+-- ==================== BAGLANTI YONETICISI ====================
+local function connect(signal, callback)
+    local connection = signal:Connect(callback)
+    table.insert(Fuhriz.Connections, connection)
+    return connection
+end
+
+-- ==================== REFERANS SAYIMLI INPUT YONETICISI ====================
+local Input = {
+    Owners = {},       -- [KeyCode] = { [source] = true }
+    MoveRequests = {}, -- [ownerName] = { [KeyCode] = true }
+    ActiveMove = {},   -- [KeyCode] = true
+    TapSeq = 0,
+}
+
+function Input.sendRaw(isDown, key)
+    if not VirtualInputManager or not key then return false end
+    local ok = pcall(function()
+        VirtualInputManager:SendKeyEvent(isDown, key, false, game)
+    end)
+    return ok
+end
+
+function Input.hold(key, source)
+    if not key or not Fuhriz.Alive then return end
+    source = source or "default"
+    local map = Input.Owners[key]
+    if not map then
+        map = {}
+        Input.Owners[key] = map
+    end
+    local wasEmpty = next(map) == nil
+    map[source] = true
+    if wasEmpty then
+        Input.sendRaw(true, key)
+    end
+end
+
+function Input.release(key, source)
+    if not key then return end
+    source = source or "default"
+    local map = Input.Owners[key]
+    if not map or not map[source] then return end
+    map[source] = nil
+    if next(map) == nil then
+        Input.Owners[key] = nil
+        Input.sendRaw(false, key)
+    end
+end
+
+function Input.tap(key, duration, source)
+    if not key or not Fuhriz.Alive then return end
+    Input.TapSeq += 1
+    local src = (source or "tap") .. "_" .. Input.TapSeq
+    Input.hold(key, src)
+    task.delay(math.max(0.03, duration or 0.06), function()
+        if not Fuhriz.Alive then return end
+        Input.release(key, src)
+    end)
+end
+
+function Input.applyMoveKeys(wanted)
+    for key in pairs(Input.ActiveMove) do
+        if not wanted[key] then
+            Input.release(key, "MoveCtrl")
+            Input.ActiveMove[key] = nil
+        end
+    end
+    for key in pairs(wanted) do
+        if not Input.ActiveMove[key] then
+            Input.hold(key, "MoveCtrl")
+            Input.ActiveMove[key] = true
+        end
+    end
+end
+
+function Input.setMoveOwner(owner, wanted)
+    if wanted and next(wanted) ~= nil then
+        Input.MoveRequests[owner] = wanted
+    else
+        Input.MoveRequests[owner] = nil
+    end
+
+    -- Oncelik sirasi: GK > Slide
+    local chosen = Input.MoveRequests.GK or Input.MoveRequests.Slide or {}
+    Input.applyMoveKeys(chosen)
+end
+
+function Input.releaseAll()
+    table.clear(Input.MoveRequests)
+    table.clear(Input.ActiveMove)
+    for key in pairs(Input.Owners) do
+        Input.Owners[key] = nil
+        Input.sendRaw(false, key)
+    end
+end
+
+local MOVE_KEYS_FALLBACK = {
+    Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+    Enum.KeyCode.LeftShift, Enum.KeyCode.LeftControl, Enum.KeyCode.X,
+    Enum.KeyCode.Space, Enum.KeyCode.Q, Enum.KeyCode.Z
+}
+
+local function emergencyReleaseKeys()
+    Input.releaseAll()
+    for _, k in ipairs(MOVE_KEYS_FALLBACK) do
+        Input.sendRaw(false, k)
+    end
+end
+
+-- ==================== KAMERA BAZLI HAREKET ====================
+local function desiredKeysFromDelta(deltaXZ, deadzone, threshold)
+    local camera = workspace.CurrentCamera
+    if not camera or not isValidVec(deltaXZ) then return {} end
+    local horiz = Vector3.new(deltaXZ.X, 0, deltaXZ.Z)
+    if horiz.Magnitude <= (deadzone or 1.0) then return {} end
+
+    local look = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
+    local right = Vector3.new(camera.CFrame.RightVector.X, 0, camera.CFrame.RightVector.Z)
+    local fUnit = safeUnit(look)
+    local rUnit = safeUnit(right)
+    local dUnit = safeUnit(horiz)
+    if not fUnit or not rUnit or not dUnit then return {} end
+
+    local f = dUnit:Dot(fUnit)
+    local r = dUnit:Dot(rUnit)
+    local th = threshold or 0.28
+    local wanted = {}
+
+    if math.abs(f) > th then
+        wanted[f > 0 and Enum.KeyCode.W or Enum.KeyCode.S] = true
+    end
+    if math.abs(r) > th then
+        wanted[r > 0 and Enum.KeyCode.D or Enum.KeyCode.A] = true
+    end
+    return wanted
+end
+
+-- ==================== ONBELLEK & MODEL YARDIMCILARI ====================
+local function clearHighlight(key)
+    local old = Fuhriz.Highlights[key]
+    if old then
+        pcall(function() old:Destroy() end)
+        Fuhriz.Highlights[key] = nil
+    end
+end
+
+local function clearPlayerTag(model)
+    local tag = Fuhriz.PlayerTags[model]
+    if tag then
+        pcall(function() tag.Gui:Destroy() end)
+        Fuhriz.PlayerTags[model] = nil
+    end
+end
+
+local function registerWorkspaceChild(child)
+    if child:IsA("Model") and child.Name:match("^FootballerBody_") then
+        Cache.Footballers[child] = true
+        if child:GetAttribute("PlayerName") == LocalPlayer.Name then
+            Cache.Body = child
+        end
+    end
+end
+
+local function rescanAll()
+    table.clear(Cache.Footballers)
+    Cache.Body = nil
+    Cache.Ball = nil
+    Cache.LastBallScan = 0
+    for _, child in ipairs(workspace:GetChildren()) do
+        registerWorkspaceChild(child)
+    end
+end
+
+rescanAll()
+
+connect(workspace.ChildAdded, function(child)
+    registerWorkspaceChild(child)
+end)
+
+connect(workspace.ChildRemoved, function(child)
+    if Cache.Footballers[child] then
+        Cache.Footballers[child] = nil
+        clearHighlight(child)
+        clearPlayerTag(child)
+    end
+    if Cache.Body == child then
+        Cache.Body = nil
+    end
+    if Cache.Ball == child then
+        Cache.Ball = nil
+        table.clear(Cache.BallHistory)
+    end
+end)
+
+local function localBody()
+    local b = Cache.Body
+    if b and b.Parent == workspace and b:GetAttribute("PlayerName") == LocalPlayer.Name then
+        return b
+    end
+    Cache.Body = nil
+    for model in pairs(Cache.Footballers) do
+        if model.Parent == workspace and model:GetAttribute("PlayerName") == LocalPlayer.Name then
+            Cache.Body = model
+            return model
+        elseif model.Parent ~= workspace then
+            Cache.Footballers[model] = nil
+        end
+    end
+    return nil
+end
+
+local function modelRoot(model)
+    if not model then return nil end
+    return model:FindFirstChild("Pelvis") or model.PrimaryPart or model:FindFirstChild("HumanoidRootPart")
+end
+
+local function ballPart(now)
+    local b = Cache.Ball
+    if b and b.Parent and b:IsDescendantOf(workspace) and b:IsA("BasePart") then
+        return b
+    end
+    Cache.Ball = nil
+    if now and (now - Cache.LastBallScan < 0.5) then
+        return nil
+    end
+    Cache.LastBallScan = now or os.clock()
+
+    local found = workspace:FindFirstChild("Ball", true)
+    if found and found:IsA("BasePart") then
+        Cache.Ball = found
+        return found
+    elseif found and found:IsA("Model") then
+        local p = found.PrimaryPart or found:FindFirstChildWhichIsA("BasePart", true)
+        if p then
+            Cache.Ball = p
+            return p
+        end
+    end
+    return nil
+end
+
+local function getGoalSides(team)
+    if team ~= 0 and team ~= 1 then return nil, nil end
+    local gx = settings.GoalX
+    local oppX = (team == 0) and gx or -gx
+    if settings.InvertGoalSide then
+        oppX = -oppX
+    end
+    return oppX, -oppX -- opponentGoalX, ownGoalX
+end
+
+local function findBallCarrier(ball, ownTeam)
+    if not ball or ownTeam == nil then return nil, nil end
+    local bestRoot, bestModel, bestDist
+    for model in pairs(Cache.Footballers) do
+        if model.Parent == workspace then
+            local team = model:GetAttribute("Team")
+            if team ~= nil and team ~= ownTeam then
+                local pelvis = modelRoot(model)
+                if pelvis then
+                    local dist = (pelvis.Position - ball.Position).Magnitude
+                    if dist <= 6.5 and (not bestDist or dist < bestDist) then
+                        bestRoot, bestModel, bestDist = pelvis, model, dist
+                    end
+                end
+            end
+        end
+    end
+    return bestRoot, bestModel
+end
+Fuhriz.FindBallCarrier = findBallCarrier
+
+-- ==================== HIGHLIGHT & ETIKETLER ====================
+local function highlight(key, adornee, color, fillTrans)
+    local old = Fuhriz.Highlights[key]
+    if old and (not old.Parent or old.Adornee ~= adornee) then
+        pcall(function() old:Destroy() end)
+        old = nil
+        Fuhriz.Highlights[key] = nil
+    end
+    if not old and adornee then
+        local ok, h = pcall(function()
+            local inst = Instance.new("Highlight")
+            inst.Name = "FuhrizESP"
+            inst.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            inst.FillTransparency = fillTrans or 0.78
+            inst.OutlineTransparency = 0
+            inst.Adornee = adornee
+            inst.Parent = adornee
+            return inst
+        end)
+        if ok and h then
+            old = h
+            Fuhriz.Highlights[key] = old
+        end
+    end
+    if old then
+        old.FillColor = color
+        old.OutlineColor = color
+        old.FillTransparency = fillTrans or 0.78
+        old.Enabled = adornee ~= nil
+    end
+end
+
+local function updateBallLabel(ball, root, speed)
+    if (not settings.BallDistance and not settings.BallSpeedTag) or not ball or not root then
+        if Visuals.BallLabel then
+            pcall(function() Visuals.BallLabel:Destroy() end)
+            Visuals.BallLabel = nil
+            Visuals.BallText = nil
+        end
+        return
+    end
+
+    if not Visuals.BallLabel or not Visuals.BallLabel.Parent or Visuals.BallLabel.Adornee ~= ball then
+        if Visuals.BallLabel then
+            pcall(function() Visuals.BallLabel:Destroy() end)
+        end
+        local label = Instance.new("BillboardGui")
+        label.Name = "FuhrizBallInfo"
+        label.Size = UDim2.fromOffset(145, 28)
+        label.StudsOffset = Vector3.new(0, 3.1, 0)
+        label.AlwaysOnTop = true
+        label.Adornee = ball
+        label.Parent = ball
+
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundTransparency = 1
+        text.TextColor3 = Color3.fromRGB(255, 220, 85)
+        text.TextStrokeTransparency = 0
+        text.TextScaled = true
+        text.Font = Enum.Font.GothamBold
+        text.Parent = label
+
+        Visuals.BallLabel = label
+        Visuals.BallText = text
+    end
+
+    if Visuals.BallText then
+        local dist = (root.Position - ball.Position).Magnitude
+        if settings.BallDistance and settings.BallSpeedTag then
+            Visuals.BallText.Text = ("Ball %.0fst | %.0f st/s"):format(dist, speed or 0)
+        elseif settings.BallDistance then
+            Visuals.BallText.Text = ("Ball %.0f studs"):format(dist)
+        else
+            Visuals.BallText.Text = ("%.0f st/s"):format(speed or 0)
+        end
+    end
+end
+
+local function updatePlayerTag(model, adornee, dist, color)
+    local tag = Fuhriz.PlayerTags[model]
+    if not tag or not tag.Gui.Parent or tag.Gui.Adornee ~= adornee then
+        clearPlayerTag(model)
+        local gui = Instance.new("BillboardGui")
+        gui.Name = "FuhrizPlayerTag"
+        gui.Size = UDim2.fromOffset(70, 18)
+        gui.StudsOffset = Vector3.new(0, 4.2, 0)
+        gui.AlwaysOnTop = true
+        gui.Adornee = adornee
+        gui.Parent = adornee
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.fromScale(1, 1)
+        lbl.BackgroundTransparency = 1
+        lbl.TextStrokeTransparency = 0.1
+        lbl.TextScaled = true
+        lbl.Font = Enum.Font.GothamBold
+        lbl.Parent = gui
+
+        tag = {Gui = gui, Text = lbl}
+        Fuhriz.PlayerTags[model] = tag
+    end
+    tag.Text.TextColor3 = color
+    tag.Text.Text = ("%.0fst"):format(dist)
+end
+
+-- ==================== GK GORSEL TAHMIN CIZGISI ====================
+local function destroyGKVisuals()
+    if Visuals.Folder then
+        pcall(function() Visuals.Folder:Destroy() end)
+    end
+    Visuals.Folder = nil
+    Visuals.PredSphere = nil
+    Visuals.PredLine = nil
+    Visuals.PredGui = nil
+    Visuals.PredText = nil
+end
+
+local function ensureGKVisuals()
+    local parent = workspace.CurrentCamera or workspace
+    if Visuals.Folder and Visuals.Folder.Parent == parent then
+        return true
+    end
+    destroyGKVisuals()
+    local ok = pcall(function()
+        local folder = Instance.new("Folder")
+        folder.Name = "FuhrizVisuals"
+        folder.Parent = parent
+
+        local sphere = Instance.new("Part")
+        sphere.Name = "GKPredPoint"
+        sphere.Shape = Enum.PartType.Ball
+        sphere.Material = Enum.Material.Neon
+        sphere.Size = Vector3.new(1.25, 1.25, 1.25)
+        sphere.Anchored = true
+        sphere.CanCollide = false
+        sphere.CanQuery = false
+        sphere.CanTouch = false
+        sphere.CastShadow = false
+        sphere.Transparency = 1
+        sphere.Parent = folder
+
+        local line = Instance.new("Part")
+        line.Name = "GKPredLine"
+        line.Material = Enum.Material.Neon
+        line.Size = Vector3.new(0.16, 0.16, 1)
+        line.Anchored = true
+        line.CanCollide = false
+        line.CanQuery = false
+        line.CanTouch = false
+        line.CastShadow = false
+        line.Transparency = 1
+        line.Parent = folder
+
+        local gui = Instance.new("BillboardGui")
+        gui.Name = "GKPredLabel"
+        gui.Size = UDim2.fromOffset(150, 26)
+        gui.StudsOffset = Vector3.new(0, 2.2, 0)
+        gui.AlwaysOnTop = true
+        gui.Adornee = sphere
+        gui.Enabled = false
+        gui.Parent = sphere
+
+        local txt = Instance.new("TextLabel")
+        txt.Size = UDim2.fromScale(1, 1)
+        txt.BackgroundTransparency = 1
+        txt.TextStrokeTransparency = 0
+        txt.TextScaled = true
+        txt.Font = Enum.Font.GothamBold
+        txt.Parent = gui
+
+        Visuals.Folder = folder
+        Visuals.PredSphere = sphere
+        Visuals.PredLine = line
+        Visuals.PredGui = gui
+        Visuals.PredText = txt
+    end)
+    return ok and Visuals.Folder ~= nil
+end
+
+local function updateGKVisuals(active, ballPos, pred, onTarget, curved)
+    if not active or not settings.GKVisuals or not pred or not ballPos then
+        if Visuals.PredSphere then Visuals.PredSphere.Transparency = 1 end
+        if Visuals.PredLine then Visuals.PredLine.Transparency = 1 end
+        if Visuals.PredGui then Visuals.PredGui.Enabled = false end
+        return
+    end
+    if not ensureGKVisuals() then return end
+
+        local color = onTarget and Color3.fromRGB(255, 70, 70) or Color3.fromRGB(75, 255, 130)
+    local p = pred.pos
+    Visuals.PredSphere.Color = color
+    Visuals.PredSphere.Position = p
+    Visuals.PredSphere.Transparency = 0.15
+
+    local diff = p - ballPos
+    local dist = diff.Magnitude
+    if dist > 0.2 then
+        Visuals.PredLine.Color = color
+        Visuals.PredLine.Size = Vector3.new(0.16, 0.16, dist)
+        Visuals.PredLine.CFrame = CFrame.lookAt(ballPos + diff * 0.5, p)
+        Visuals.PredLine.Transparency = 0.45
+    else
+        Visuals.PredLine.Transparency = 1
+    end
+
+    Visuals.PredGui.Enabled = true
+    Visuals.PredText.TextColor3 = color
+    local tag = onTarget and "TARGET" or "WIDE"
+    local cTag = curved and " [C]" or ""
+    Visuals.PredText.Text = ("%s%s %.2fs | %.0f"):format(tag, cTag, pred.t, pred.speed)
+end
+
+-- ==================== TOP FIZIGI & GK TAHMIN MOTORU ====================
+local function updateBallKinematics(ball, root, now)
+    local pos = ball.Position
+    if not isValidVec(pos) then return Vector3.zero, Vector3.zero, "Invalid" end
+
+    local rawAV = ball.AssemblyLinearVelocity
+    if not isValidVec(rawAV) then rawAV = Vector3.zero end
+
+    -- Isinlanma / Santra / Gol reset kontrolu
+    if Cache.LastPos and (pos - Cache.LastPos).Magnitude > 35 then
+        table.clear(Cache.BallHistory)
+        Cache.SmoothedVel = rawAV
+        Cache.CurveAccelXZ = Vector3.zero
+    end
+
+    local source = "Engine"
+    local fdVel = nil
+    local dt = (Cache.LastTime > 0) and (now - Cache.LastTime) or 0
+    if Cache.LastPos and dt > 0.008 and dt < 0.25 then
+        fdVel = (pos - Cache.LastPos) / dt
+    end
+
+    local effVel = rawAV
+    if rawAV.Magnitude < 1.5 and fdVel and fdVel.Magnitude > 5 then
+        effVel = fdVel
+        source = "Estimated"
+    elseif rawAV.Magnitude >= 1.5 and fdVel and fdVel.Magnitude > 1.5 and (fdVel - rawAV).Magnitude > 25 then
+        effVel = rawAV * 0.65 + fdVel * 0.35
+        source = "Hybrid"
+    end
+
+    -- Ani yon degisiminde (sut / sekme / mudahale) yumusatmayi sifirla
+    local prevUnit = safeUnit(Cache.SmoothedVel)
+    local currUnit = safeUnit(effVel)
+    local speedJump = math.abs(effVel.Magnitude - Cache.SmoothedVel.Magnitude)
+    if (prevUnit and currUnit and prevUnit:Dot(currUnit) < 0.72) or speedJump > 18 then
+        Cache.SmoothedVel = effVel
+        table.clear(Cache.BallHistory)
+        Cache.CurveAccelXZ = Vector3.zero
+    else
+        Cache.SmoothedVel = Cache.SmoothedVel * 0.35 + effVel * 0.65
+    end
+
+    -- Zemin yuksekligi tahmini
+    if root then
+        local estFloor = root.Position.Y - 3.0
+        if pos.Y <= estFloor + 2.2 and pos.Y >= estFloor - 2.5 then
+            Cache.MinBallY = Cache.MinBallY and math.min(Cache.MinBallY, pos.Y) or pos.Y
+        elseif not Cache.MinBallY or math.abs(Cache.MinBallY - estFloor) > 8 then
+            Cache.MinBallY = estFloor + 0.5
+        end
+    end
+
+    -- Hiz gecmisi (falso ivmesi icin)
+    local hist = Cache.BallHistory
+    local lastEntry = hist[#hist]
+    if not lastEntry or (now - lastEntry.t) >= 0.018 then
+        table.insert(hist, {t = now, pos = pos, vel = Cache.SmoothedVel})
+        if #hist > 8 then
+            table.remove(hist, 1)
+        end
+    end
+
+    -- Tutarli yanal falso ivmesi (Magnus etkisi)
+    local curveXZ = Vector3.zero
+    if settings.GKCurvePredict and #hist >= 4 then
+        local oldest = hist[1]
+        local mid = hist[math.floor(#hist / 2)]
+        local newest = hist[#hist]
+        local dt1 = mid.t - oldest.t
+        local dt2 = newest.t - mid.t
+        local horizVel = Vector3.new(Cache.SmoothedVel.X, 0, Cache.SmoothedVel.Z)
+        local vDir = safeUnit(horizVel)
+        if vDir and horizVel.Magnitude >= 18 and dt1 >= 0.025 and dt2 >= 0.025 and (dt1 + dt2) <= 0.28 then
+            local a1 = Vector3.new(mid.vel.X - oldest.vel.X, 0, mid.vel.Z - oldest.vel.Z) / dt1
+            local a2 = Vector3.new(newest.vel.X - mid.vel.X, 0, newest.vel.Z - mid.vel.Z) / dt2
+            local perp = Vector3.new(-vDir.Z, 0, vDir.X)
+            local p1 = a1:Dot(perp)
+            local p2 = a2:Dot(perp)
+            -- Iki yarim zaman diliminde de ayni yone kivrilma varsa guven
+            if p1 * p2 > 0 and math.abs(p1) > 2.5 and math.abs(p2) > 2.5 then
+                local mag = math.clamp((p1 + p2) * 0.5, -28, 28) * settings.GKCurveWeight
+                curveXZ = perp * mag
+            end
+        end
+    end
+    Cache.CurveAccelXZ = Cache.CurveAccelXZ * 0.5 + curveXZ * 0.5
+    Cache.LastPos = pos
+    Cache.LastTime = now
+
+    return Cache.SmoothedVel, Cache.CurveAccelXZ, source
+end
+
+local function predictIntercept(ballPos, vel, curveXZ, planeX, floorY)
+    local dx = planeX - ballPos.X
+    local vx = vel.X
+    if math.abs(vx) < 2.0 or (dx * vx <= 0) then
+        return nil
+    end
+
+    local d = settings.GKDrag
+    local t
+    if d > 0.001 then
+        local u = (d * dx) / vx
+        if u <= 0 or u >= 0.995 then
+            return nil -- Top kaleye ulasmadan surtunmeyle durur
+        end
+        t = -math.log(1 - u) / d
+    else
+        t = dx / vx
+    end
+
+    if not isFinite(t) or t <= 0 or t > settings.GKMaxPredictTime then
+        return nil
+    end
+
+    -- Hafif X yonde falso duzeltmesi (ikinci dereceden)
+    if math.abs(curveXZ.X) > 0.25 then
+        local disc = vx * vx + 2 * curveXZ.X * dx
+        if disc > 0 then
+            local sq = math.sqrt(disc)
+            local r1 = (-vx + sq) / curveXZ.X
+            local r2 = (-vx - sq) / curveXZ.X
+            local bestT
+            if r1 > 0 and r1 <= settings.GKMaxPredictTime then bestT = r1 end
+            if r2 > 0 and r2 <= settings.GKMaxPredictTime and (not bestT or r2 < bestT) then bestT = r2 end
+            if bestT and math.abs(bestT - t) < 0.6 then
+                t = bestT
+            end
+        end
+    end
+
+    -- Yatay Z konumu (dogrusal drag altinda dx/vx exact olarak korunur)
+    local linearZ = ballPos.Z + vel.Z * (dx / vx)
+    local curveOffsetZ = math.clamp(0.5 * curveXZ.Z * t * t, -14, 14)
+    local predZ = linearZ + curveOffsetZ
+
+    -- Yercekimi + tek yerden sekme modeli
+    local g = workspace.Gravity or 196.2
+    local rawY = ballPos.Y + vel.Y * t - 0.5 * g * t * t
+    local predY = rawY
+    if rawY < floorY then
+        local c = ballPos.Y - floorY
+        if c >= 0 then
+            local discY = vel.Y * vel.Y + 2 * g * c
+            if discY > 0 then
+                local tb = (vel.Y + math.sqrt(discY)) / g
+                if tb > 0 and tb < t then
+                    local vyAfter = math.abs(vel.Y - g * tb) * 0.55
+                    local dtAfter = t - tb
+                    predY = math.max(floorY, floorY + vyAfter * dtAfter - 0.5 * g * dtAfter * dtAfter)
+                else
+                    predY = floorY
+                end
+            else
+                predY = floorY
+            end
+        else
+            predY = floorY
+        end
+    end
+
+    local hSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    return {
+        t = t,
+        pos = Vector3.new(planeX, predY, predZ),
+        linearZ = linearZ,
+        curveOffsetZ = curveOffsetZ,
+        hitHeight = predY - floorY,
+        speed = hSpeed,
+    }
+end
+
+-- ==================== MOBIL AC/KAPAT BUTONU ====================
+local Window = nil
+local uiOpen = true
+
+local function toggleWindow()
+    if not Window then return end
+    if type(Window.Toggle) == "function" then
+        pcall(function() Window:Toggle() end)
+        uiOpen = not uiOpen
+    elseif uiOpen and type(Window.Close) == "function" then
+        pcall(function() Window:Close() end)
+        uiOpen = false
+    elseif type(Window.Open) == "function" then
+        pcall(function() Window:Open() end)
+        uiOpen = true
+    end
+end
+
+local function destroyMobileButton()
+    if Visuals.MobileGui then
+        pcall(function() Visuals.MobileGui:Destroy() end)
+        Visuals.MobileGui = nil
+        Visuals.MobileDot = nil
+    end
+end
+
+local function createMobileButton()
+    destroyMobileButton()
+    if not settings.MobileButton then return end
+    local parent = safeGuiParent()
+    if not parent then return end
+
+    local old = parent:FindFirstChild("FuhrizMobileToggle")
+    if old then pcall(function() old:Destroy() end) end
+
+    local ok = pcall(function()
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "FuhrizMobileToggle"
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        sg.Parent = parent
+
+        local btn = Instance.new("TextButton")
+        btn.Name = "ToggleBtn"
+        btn.Size = UDim2.fromOffset(78, 34)
+        btn.Position = UDim2.new(0, 14, 0.35, 0)
+        btn.BackgroundColor3 = Color3.fromRGB(20, 24, 34)
+        btn.BackgroundTransparency = 0.15
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = true
+        btn.Text = "  Fuhriz"
+        btn.TextColor3 = Color3.fromRGB(235, 240, 255)
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 13
+        btn.Parent = sg
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 10)
+        corner.Parent = btn
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(80, 175, 255)
+        stroke.Thickness = 1.4
+        stroke.Transparency = 0.3
+        stroke.Parent = btn
+
+        local dot = Instance.new("Frame")
+        dot.Name = "GKDot"
+        dot.Size = UDim2.fromOffset(8, 8)
+        dot.Position = UDim2.new(0, 8, 0.5, -4)
+        dot.BackgroundColor3 = Color3.fromRGB(120, 130, 145)
+        dot.BorderSizePixel = 0
+        dot.Parent = btn
+
+        local dotCorner = Instance.new("UICorner")
+        dotCorner.CornerRadius = UDim.new(1, 0)
+        dotCorner.Parent = dot
+
+        -- Surukle vs Dokun ayrimi
+        local dragging = false
+        local moved = false
+        local dragStart, startPos
+
+        btn.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                moved = false
+                dragStart = input.Position
+                startPos = btn.Position
+            end
+        end)
+
+        btn.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                if delta.Magnitude > 8 then
+                    moved = true
+                end
+                btn.Position = UDim2.new(
+                    startPos.X.Scale, startPos.X.Offset + delta.X,
+                    startPos.Y.Scale, startPos.Y.Offset + delta.Y
+                )
+            end
+        end)
+
+        btn.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                if dragging and not moved then
+                    toggleWindow()
+                end
+                dragging = false
+            end
+        end)
+
+        Visuals.MobileGui = sg
+        Visuals.MobileDot = dot
+    end)
+
+    if not ok then
+        destroyMobileButton()
+    end
+end
+
+-- ==================== ANA DONGU (FAST GK + STANDARD + SLOW) ====================
+local statusPara = nil
+
+local function runFastGKStep(now, focused)
+    local ball = ballPart(now)
+    local localModel = localBody()
+    local root = modelRoot(localModel)
+
+    if not ball then
+        Fuhriz.GKDebug.Status = "No Ball"
+        Fuhriz.GKDebug.ETA = nil
+        Input.setMoveOwner("GK", nil)
+        updateGKVisuals(false)
+        return
+    end
+
+    local vel, curveXZ, source = updateBallKinematics(ball, root, now)
+    local hSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+    Fuhriz.GKDebug.Speed = hSpeed
+    Fuhriz.GKDebug.SpeedSource = source
+
+    local team = localModel and localModel:GetAttribute("Team")
+    local _, ownGoalX = getGoalSides(team)
+    Fuhriz.GKDebug.OwnGoalX = ownGoalX
+
+    local isKeeper = settings.GKIgnoreRole or (localModel and localModel:GetAttribute("Keeper") == true)
+    if not settings.AutoGK or not isKeeper or not root or focused then
+        Fuhriz.GKDebug.Status = settings.AutoGK and (isKeeper and "Paused" or "Not Keeper") or "Off"
+        Fuhriz.GKDebug.ETA = nil
+        Input.setMoveOwner("GK", nil)
+        updateGKVisuals(false)
+        return
+    end
+
+    local dist = (root.Position - ball.Position).Magnitude
+    local floorY = Cache.MinBallY or (root.Position.Y - 2.5)
+    local curved = math.abs(curveXZ.Z) > 1.5
+    Fuhriz.GKDebug.Curved = curved
+
+    local keeperPred = (dist <= settings.GKRange) and predictIntercept(ball.Position, vel, curveXZ, root.Position.X, floorY) or nil
+    local goalPred = (ownGoalX and dist <= settings.GKRange * 1.2) and predictIntercept(ball.Position, vel, curveXZ, ownGoalX, floorY) or nil
+
+    if keeperPred and hSpeed >= 8 then
+        local targetCheckZ = goalPred and goalPred.pos.Z or keeperPred.pos.Z
+        local targetCheckH = goalPred and goalPred.hitHeight or keeperPred.hitHeight
+        local onTarget = math.abs(targetCheckZ) <= settings.GKGoalHalfWidth and targetCheckH <= 16
+
+        Fuhriz.GKDebug.ETA = keeperPred.t
+        Fuhriz.GKDebug.OnTarget = onTarget
+        Fuhriz.GKDebug.Status = onTarget and "Intercepting!" or "Tracking Wide"
+
+        updateGKVisuals(true, ball.Position, keeperPred, onTarget, curved)
+
+        local clampedZ = math.clamp(keeperPred.pos.Z, -(settings.GKGoalHalfWidth + 4), settings.GKGoalHalfWidth + 4)
+        local zErr = clampedZ - root.Position.Z
+
+        if onTarget or math.abs(targetCheckZ) <= settings.GKGoalHalfWidth + 5 then
+            local moveDelta = settings.GKLockGoalLine
+                and Vector3.new(0, 0, zErr)
+                or Vector3.new(0, 0, zErr)
+            local wanted = desiredKeysFromDelta(moveDelta, settings.GKDeadzone, 0.25)
+            if next(wanted) ~= nil then
+                Fuhriz.Stats.GKMoves += 1
+            end
+            Input.setMoveOwner("GK", wanted)
+
+            -- Otomatik Dalis / Ziplama
+            if settings.GKAutoDive and onTarget and keeperPred.t <= settings.GKDiveWindow then
+                local jumpKey = KEY_OPTIONS[settings.GKJumpKeyName]
+                local diveKey = KEY_OPTIONS[settings.GKDiveKeyName]
+
+                if keeperPred.hitHeight >= settings.GKJumpHeight and math.abs(zErr) <= 5.5 then
+                    if jumpKey and now - Cooldowns.Jump >= 0.85 then
+                        Cooldowns.Jump = now
+                        Fuhriz.Stats.GKHighJumps += 1
+                        Input.tap(jumpKey, 0.12, "GKJump")
+                    end
+                elseif math.abs(zErr) >= settings.GKDiveThreshold and math.abs(zErr) <= settings.GKGoalHalfWidth + 6 then
+                    if diveKey and now - Cooldowns.Dive >= 0.95 then
+                        Cooldowns.Dive = now
+                        Fuhriz.Stats.GKDives += 1
+                        Input.tap(diveKey, 0.14, "GKDive")
+                    end
+                end
+            end
+
+            -- Yakin mesafe kurtarma / yakalama
+            local defending = LocalPlayer:GetAttribute("BallState") == "Defend"
+            if settings.GKAutoCatch and defending and dist <= settings.TackleRange and now - Cooldowns.Tackle >= settings.TackleCooldown then
+                Cooldowns.Tackle = now
+                Fuhriz.Stats.TackleAttempts += 1
+                Input.tap(settings.TackleKey, 0.08, "GKCatch")
+            end
+        else
+            Input.setMoveOwner("GK", nil)
+        end
+    else
+        Fuhriz.GKDebug.ETA = nil
+        Fuhriz.GKDebug.OnTarget = false
+        updateGKVisuals(false)
+
+        -- Bos durumda otomatik aci ortalama / cizgi konumlanma
+        if settings.GKAutoPosition and ownGoalX then
+            local pitchDir = (ownGoalX < 0) and 1 or -1
+            local targetX = ownGoalX + pitchDir * settings.GKStandOff
+            local targetZ = math.clamp(ball.Position.Z * 0.45, -settings.GKGoalHalfWidth * 0.72, settings.GKGoalHalfWidth * 0.72)
+            local delta = Vector3.new(targetX - root.Position.X, 0, targetZ - root.Position.Z)
+            local wanted = desiredKeysFromDelta(delta, 1.8, 0.30)
+            Input.setMoveOwner("GK", wanted)
+            Fuhriz.GKDebug.Status = next(wanted) ~= nil and "Positioning" or "Centered"
+        else
+            Input.setMoveOwner("GK", nil)
+            Fuhriz.GKDebug.Status = "Watching"
+        end
+    end
+end
+
+local function runStandardStep(now, focused)
+    local ball = ballPart(now)
+    local localModel = localBody()
+    local root = modelRoot(localModel)
+    local localTeam = localModel and localModel:GetAttribute("Team")
+    local dist = (root and ball) and (root.Position - ball.Position).Magnitude or math.huge
+
+    -- Infinite Stamina (respawn/tur yenilenme korumasi)
+    if settings.InfiniteStamina and now - Cooldowns.StaminaCheck >= 0.5 then
+        Cooldowns.StaminaCheck = now
+        if LocalPlayer:GetAttribute("UnlimitedStamina") ~= true then
+            pcall(function() LocalPlayer:SetAttribute("UnlimitedStamina", true) end)
+        end
+    end
+
+    -- Top ESP & Bilgi Etiketi
+    if settings.BallESP and ball then
+        highlight("Ball", ball, settings.BallColor, 0.7)
+    else
+        clearHighlight("Ball")
+    end
+    updateBallLabel(ball, root, Fuhriz.GKDebug.Speed)
+
+    -- Ball Carrier bul
+    local defending = LocalPlayer:GetAttribute("BallState") == "Defend"
+    local carrierRoot, carrierModel = findBallCarrier(ball, localTeam)
+
+    -- Oyuncu ESP & Etiketleri (31 Highlight limit korumali)
+    local seenHighlight = {}
+    local seenTags = {}
+    if settings.PlayerESP or settings.PlayerDistanceTags then
+        local candidates = {}
+        for model in pairs(Cache.Footballers) do
+            if model.Parent == workspace and model ~= localModel then
+                local mRoot = modelRoot(model)
+                local mTeam = model:GetAttribute("Team")
+                local isOpponent = (localTeam == nil) or (mTeam ~= localTeam)
+                if mRoot and (not settings.OpponentsOnly or isOpponent) then
+                    local d = root and (root.Position - mRoot.Position).Magnitude or 999
+                    table.insert(candidates, {model = model, root = mRoot, dist = d, isOpp = isOpponent})
+                end
+            end
+        end
+        table.sort(candidates, function(a, b) return a.dist < b.dist end)
+
+        for i, item in ipairs(candidates) do
+            local color = settings.PlayerColor
+            if settings.CarrierHighlight and item.model == carrierModel then
+                color = settings.CarrierColor
+            elseif settings.TeamColorESP then
+                color = item.isOpp and settings.OpponentColor or settings.TeammateColor
+            end
+
+            if settings.PlayerESP and i <= settings.MaxESPHighlights then
+                seenHighlight[item.model] = true
+                highlight(item.model, item.model, color, (item.model == carrierModel) and 0.55 or 0.8)
+            end
+            if settings.PlayerDistanceTags and i <= 12 then
+                seenTags[item.model] = true
+                updatePlayerTag(item.model, item.root, item.dist, color)
+            end
+        end
+    end
+    for key in pairs(Fuhriz.Highlights) do
+        if key ~= "Ball" and not seenHighlight[key] then
+            clearHighlight(key)
+        end
+    end
+    for model in pairs(Fuhriz.PlayerTags) do
+        if not seenTags[model] then
+            clearPlayerTag(model)
+        end
+    end
+    -- Auto Tackle
+    local activeCarrier = defending and carrierRoot or nil
+    local carrierDist = (root and activeCarrier) and (root.Position - activeCarrier.Position).Magnitude or math.huge
+    if settings.AutoTackle and activeCarrier and not focused and carrierDist <= settings.TackleRange and now - Cooldowns.Tackle >= settings.TackleCooldown then
+        Cooldowns.Tackle = now
+        Fuhriz.Stats.TackleAttempts += 1
+        Input.tap(settings.TackleKey, 0.08, "AutoTackle")
+    end
+
+    -- Auto Slide (Oncelik GK > Slide)
+    if settings.AutoSlide and activeCarrier and root and not focused and carrierDist <= settings.SlideSeekRange then
+        if carrierDist <= settings.SlideTriggerRange and now - Cooldowns.Slide >= settings.SlideCooldown then
+            Input.setMoveOwner("Slide", nil)
+            Cooldowns.Slide = now
+            Fuhriz.Stats.SlideAttempts += 1
+            Input.tap(settings.SlideKey, 0.1, "AutoSlide")
+        elseif carrierDist > settings.SlideTriggerRange then
+            local targetPos = activeCarrier.Position
+            if settings.SlideLead then
+                local cVel = activeCarrier.AssemblyLinearVelocity
+                if isValidVec(cVel) and Vector3.new(cVel.X, 0, cVel.Z).Magnitude > 4 then
+                    targetPos = targetPos + Vector3.new(cVel.X, 0, cVel.Z) * 0.22
+                end
+            end
+            local wanted = desiredKeysFromDelta(targetPos - root.Position, 1.0, 0.30)
+            Input.setMoveOwner("Slide", wanted)
+        end
+    else
+        Input.setMoveOwner("Slide", nil)
+    end
+
+    -- Auto Sprint
+    local wantSprint = settings.AutoSprint and not focused and dist < settings.SprintRange
+    if wantSprint then
+        Input.hold(settings.SprintKey, "AutoSprint")
+    else
+        Input.release(settings.SprintKey, "AutoSprint")
+    end
+
+    -- Auto Kick (en yakin kale cizgisi noktasina mesafe)
+    local oppGoalX = getGoalSides(localTeam)
+    local goalDist = math.huge
+    if oppGoalX and root then
+        local clampedZ = math.clamp(root.Position.Z, -settings.GKGoalHalfWidth, settings.GKGoalHalfWidth)
+        goalDist = (Vector3.new(root.Position.X, 0, root.Position.Z) - Vector3.new(oppGoalX, 0, clampedZ)).Magnitude
+    end
+
+    local offenseOk = (not settings.KickOnlyOffense) or (not defending)
+    if settings.AutoKick and offenseOk and not focused and dist <= settings.KickRange and goalDist <= settings.ShootRange and now - Cooldowns.Kick >= settings.KickCooldown then
+        Cooldowns.Kick = now
+        Fuhriz.Stats.KickAttempts += 1
+        local holdTime = settings.KickHold
+        if settings.CurveStyle == "Finesse" then
+            Input.tap(Enum.KeyCode.LeftControl, holdTime + 0.03, "CurveMod")
+        elseif settings.CurveStyle == "Outside" then
+            Input.tap(Enum.KeyCode.X, holdTime + 0.03, "CurveMod")
+        end
+        Input.tap(settings.KickKey, holdTime, "AutoKick")
+    end
+end
+
+local function updateStatusDisplay(now)
+    if Visuals.MobileDot then
+        Visuals.MobileDot.BackgroundColor3 = settings.AutoGK
+            and Color3.fromRGB(70, 235, 130)
+            or Color3.fromRGB(120, 130, 145)
+    end
+    if not statusPara or type(statusPara.SetDesc) ~= "function" then return end
+    local execName = (type(identifyexecutor) == "function" and select(1, pcall(identifyexecutor)) and identifyexecutor()) or "Unknown"
+    local vimStatus = VirtualInputManager and "OK" or "Yok"
+    local etaStr = Fuhriz.GKDebug.ETA and ("%.2fs"):format(Fuhriz.GKDebug.ETA) or "-"
+    local ownStr = Fuhriz.GKDebug.OwnGoalX and tostring(Fuhriz.GKDebug.OwnGoalX) or "?"
+    local desc = (
+        "Executor: %s | VIM: %s | Mod: %s\n" ..
+        "GK: %s | Kendi Kale X: %s | ETA: %s | Hiz: %.0f (%s)\n" ..
+        "Kick: %d | Tackle: %d | Slide: %d | GK Move: %d | Dive: %d | Jump: %d"
+    ):format(
+        tostring(execName), vimStatus, isTouchDevice and "Mobil" or "PC",
+        Fuhriz.GKDebug.Status, ownStr, etaStr, Fuhriz.GKDebug.Speed, Fuhriz.GKDebug.SpeedSource,
+        Fuhriz.Stats.KickAttempts, Fuhriz.Stats.TackleAttempts, Fuhriz.Stats.SlideAttempts,
+        Fuhriz.Stats.GKMoves, Fuhriz.Stats.GKDives, Fuhriz.Stats.GKHighJumps
+    )
+    pcall(function() statusPara:SetDesc(desc) end)
+end
+
+connect(RunService.Heartbeat, function()
+    if not Fuhriz.Alive then return end
+    local now = os.clock()
+    local focused = UserInputService:GetFocusedTextBox() ~= nil
+
+    local ok, err = pcall(function()
+        if now - Cooldowns.FastTick >= 0.025 then
+            Cooldowns.FastTick = now
+            runFastGKStep(now, focused)
+        end
+        if now - Cooldowns.StdTick >= 0.12 then
+            Cooldowns.StdTick = now
+            runStandardStep(now, focused)
+        end
+        if now - Cooldowns.SlowTick >= 0.6 then
+            Cooldowns.SlowTick = now
+            updateStatusDisplay(now)
+        end
+    end)
+
+    if not ok and (now - Cooldowns.LastErrPrint >= 5) then
+        Cooldowns.LastErrPrint = now
+        warn("[Fuhriz] Dongu hatasi yakalandi: " .. tostring(err))
+    end
+end)
+
+connect(Players.PlayerRemoving, function(player)
+    for model in pairs(Fuhriz.Highlights) do
+        if typeof(model) == "Instance" and model:IsA("Model") and model:GetAttribute("PlayerName") == player.Name then
+            clearHighlight(model)
+            clearPlayerTag(model)
+        end
+    end
+end)
+
+-- ==================== UNLOAD ====================
+function Fuhriz:Unload()
+    if not self.Alive then return end
+    self.Alive = false
+
+    emergencyReleaseKeys()
+    pcall(function()
+        LocalPlayer:SetAttribute("UnlimitedStamina", originalUnlimitedStamina)
+    end)
+
+    if Visuals.BallLabel then
+        pcall(function() Visuals.BallLabel:Destroy() end)
+        Visuals.BallLabel = nil
+        Visuals.BallText = nil
+    end
+    destroyGKVisuals()
+    destroyMobileButton()
+
+    for _, connection in ipairs(self.Connections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(self.Connections)
+
+    for key in pairs(self.Highlights) do
+        clearHighlight(key)
+    end
+    for model in pairs(self.PlayerTags) do
+        clearPlayerTag(model)
+    end
+    if self.Window then
+        pcall(function() self.Window:Destroy() end)
+        self.Window = nil
+    end
+    if env.Fuhriz == self then
+        env.Fuhriz = nil
+    end
+end
+
+-- ==================== WINDUI YUKLEME ====================
+local okUI, WindUI = pcall(function()
+    local source = game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
+    local fn = loadstring(source)
+    return fn and fn()
+end)
+
+if not okUI or not WindUI then
+    warn("[Fuhriz] WindUI yuklenemedi: " .. tostring(WindUI))
+    notify("Fuhriz Hata", "WindUI yuklenemedi (baglanti/VPN kontrol et).", 6)
+    Fuhriz:Unload()
+    return
+end
+
+Window = WindUI:CreateWindow({
+    Title = "Fuhriz v3 (Delta)",
+    Icon = "goal",
+    Author = "Real Touch Soccer",
+    ToggleKey = Enum.KeyCode.RightShift,
+    Transparent = true,
+    Resizable = true,
+})
+Fuhriz.Window = Window
+
+-- BALL TAB
+local BallTab = Window:Tab({Title = "Ball", Icon = "circle"})
+BallTab:Toggle({Title = "Ball ESP", Value = false, Callback = function(v) settings.BallESP = v end})
+BallTab:Toggle({Title = "Ball distance", Value = false, Callback = function(v) settings.BallDistance = v end})
+BallTab:Toggle({Title = "Ball speed tag", Value = false, Callback = function(v) settings.BallSpeedTag = v end})
+BallTab:Toggle({Title = "Auto kick near ball", Value = false, Callback = function(v) settings.AutoKick = v end})
+BallTab:Toggle({Title = "Kick only offense", Value = false, Callback = function(v) settings.KickOnlyOffense = v end})
+BallTab:Slider({Title = "Kick range", Value = {Min = 2, Max = 14, Default = 5}, Step = 1, Callback = function(v) settings.KickRange = tonumber(v) or 5 end})
+BallTab:Slider({Title = "Opponent goal range", Value = {Min = 10, Max = 110, Default = 35}, Step = 1, Callback = function(v) settings.ShootRange = tonumber(v) or 35 end})
+BallTab:Slider({Title = "Kick power %", Value = {Min = 0, Max = 100, Default = 50}, Step = 1, Callback = function(v) settings.KickHold = math.max(0.03, (tonumber(v) or 50) / 100 * 0.6) end})
+BallTab:Slider({Title = "Kick cooldown", Value = {Min = 0.2, Max = 3, Default = 1}, Step = 0.1, Callback = function(v) settings.KickCooldown = tonumber(v) or 1 end})
+BallTab:Dropdown({Title = "Shot curve", Values = {"Normal", "Finesse", "Outside"}, Value = "Normal", Callback = function(v) settings.CurveStyle = normalizeChoice(v) or "Normal" end})
+
+-- GOALKEEPER TAB (GK DOGRULUGU)
+local GKTab = Window:Tab({Title = "GK Dogrulugu", Icon = "hand"})
+GKTab:Toggle({Title = "Auto GK interception", Value = false, Callback = function(v)
+    settings.AutoGK = v
+    if not v then Input.setMoveOwner("GK", nil) updateGKVisuals(false) end
+end})
+GKTab:Toggle({Title = "Force GK (ignore Keeper attr)", Value = false, Callback = function(v) settings.GKIgnoreRole = v end})
+GKTab:Toggle({Title = "Invert goal side", Value = false, Callback = function(v) settings.InvertGoalSide = v end})
+GKTab:Toggle({Title = "Auto center / angle position", Value = false, Callback = function(v) settings.GKAutoPosition = v end})
+GKTab:Toggle({Title = "Lock goal line (lateral only)", Value = true, Callback = function(v) settings.GKLockGoalLine = v end})
+GKTab:Toggle({Title = "Curve / spin prediction", Value = true, Callback = function(v) settings.GKCurvePredict = v end})
+GKTab:Toggle({Title = "Visual trajectory & dot", Value = true, Callback = function(v)
+    settings.GKVisuals = v
+    if not v then updateGKVisuals(false) end
+end})
+GKTab:Toggle({Title = "Auto dive / jump", Value = false, Callback = function(v) settings.GKAutoDive = v end})
+GKTab:Toggle({Title = "Auto tackle / catch close", Value = true, Callback = function(v) settings.GKAutoCatch = v end})
+GKTab:Slider({Title = "Reaction range", Value = {Min = 15, Max = 120, Default = 55}, Step = 1, Callback = function(v) settings.GKRange = tonumber(v) or 55 end})
+GKTab:Slider({Title = "Goal half width", Value = {Min = 8, Max = 35, Default = 18}, Step = 1, Callback = function(v) settings.GKGoalHalfWidth = tonumber(v) or 18 end})
+GKTab:Slider({Title = "Stand-off depth", Value = {Min = 1, Max = 18, Default = 6}, Step = 1, Callback = function(v) settings.GKStandOff = tonumber(v) or 6 end})
+GKTab:Slider({Title = "Max predict time (s)", Value = {Min = 0.3, Max = 2.5, Default = 1.6}, Step = 0.1, Callback = function(v) settings.GKMaxPredictTime = tonumber(v) or 1.6 end})
+GKTab:Slider({Title = "Curve weight", Value = {Min = 0, Max = 1, Default = 0.45}, Step = 0.05, Callback = function(v) settings.GKCurveWeight = tonumber(v) or 0.45 end})
+GKTab:Slider({Title = "Air drag factor", Value = {Min = 0, Max = 1.5, Default = 0.2}, Step = 0.05, Callback = function(v) settings.GKDrag = tonumber(v) or 0.2 end})
+GKTab:Slider({Title = "Stop deadzone (studs)", Value = {Min = 0.4, Max = 4, Default = 1.0}, Step = 0.1, Callback = function(v) settings.GKDeadzone = tonumber(v) or 1.0 end})
+GKTab:Slider({Title = "Dive trigger time (s)", Value = {Min = 0.1, Max = 0.9, Default = 0.42}, Step = 0.02, Callback = function(v) settings.GKDiveWindow = tonumber(v) or 0.42 end})
+GKTab:Slider({Title = "Dive lateral threshold", Value = {Min = 2, Max = 12, Default = 4.5}, Step = 0.5, Callback = function(v) settings.GKDiveThreshold = tonumber(v) or 4.5 end})
+GKTab:Slider({Title = "High shot height", Value = {Min = 2, Max = 10, Default = 4.5}, Step = 0.5, Callback = function(v) settings.GKJumpHeight = tonumber(v) or 4.5 end})
+GKTab:Dropdown({Title = "Dive key", Values = {"None", "Space", "Q", "Z", "E", "F", "R"}, Value = "None", Callback = function(v) settings.GKDiveKeyName = normalizeChoice(v) or "None" end})
+GKTab:Dropdown({Title = "Jump key (high shot)", Values = {"Space", "None", "E", "F"}, Value = "Space", Callback = function(v) settings.GKJumpKeyName = normalizeChoice(v) or "Space" end})
+
+-- PLAYERS TAB
+local PlayersTab = Window:Tab({Title = "Players", Icon = "users"})
+PlayersTab:Toggle({Title = "Player ESP", Value = false, Callback = function(v) settings.PlayerESP = v end})
+PlayersTab:Toggle({Title = "Opponents only", Value = false, Callback = function(v) settings.OpponentsOnly = v end})
+PlayersTab:Toggle({Title = "Team color ESP", Value = true, Callback = function(v) settings.TeamColorESP = v end})
+PlayersTab:Toggle({Title = "Highlight ball carrier", Value = true, Callback = function(v) settings.CarrierHighlight = v end})
+PlayersTab:Toggle({Title = "Player distance tags", Value = false, Callback = function(v) settings.PlayerDistanceTags = v end})
+PlayersTab:Slider({Title = "Max ESP highlights", Value = {Min = 4, Max = 28, Default = 20}, Step = 1, Callback = function(v) settings.MaxESPHighlights = tonumber(v) or 20 end})
+
+-- ASSIST TAB
+local AssistTab = Window:Tab({Title = "Assist", Icon = "shield"})
+AssistTab:Toggle({Title = "Auto tackle near ball", Value = false, Callback = function(v) settings.AutoTackle = v end})
+AssistTab:Slider({Title = "Tackle range", Value = {Min = 3, Max = 15, Default = 7}, Step = 1, Callback = function(v) settings.TackleRange = tonumber(v) or 7 end})
+AssistTab:Slider({Title = "Tackle cooldown", Value = {Min = 0.3, Max = 2, Default = 0.8}, Step = 0.1, Callback = function(v) settings.TackleCooldown = tonumber(v) or 0.8 end})
+AssistTab:Toggle({Title = "Auto slide tackle", Value = false, Callback = function(v)
+    settings.AutoSlide = v
+    if not v then Input.setMoveOwner("Slide", nil) end
+end})
+AssistTab:Toggle({Title = "Slide lead prediction", Value = true, Callback = function(v) settings.SlideLead = v end})
+AssistTab:Slider({Title = "Slide seek range", Value = {Min = 8, Max = 40, Default = 24}, Step = 1, Callback = function(v) settings.SlideSeekRange = tonumber(v) or 24 end})
+AssistTab:Slider({Title = "Slide trigger range", Value = {Min = 3, Max = 10, Default = 5}, Step = 1, Callback = function(v) settings.SlideTriggerRange = tonumber(v) or 5 end})
+AssistTab:Slider({Title = "Slide cooldown", Value = {Min = 0.4, Max = 3, Default = 1.4}, Step = 0.1, Callback = function(v) settings.SlideCooldown = tonumber(v) or 1.4 end})
+AssistTab:Toggle({Title = "Auto sprint near ball", Value = false, Callback = function(v)
+    settings.AutoSprint = v
+    if not v then Input.release(settings.SprintKey, "AutoSprint") end
+end})
+AssistTab:Slider({Title = "Sprint range", Value = {Min = 15, Max = 90, Default = 35}, Step = 1, Callback = function(v) settings.SprintRange = tonumber(v) or 35 end})
+AssistTab:Toggle({Title = "Infinite stamina", Value = false, Callback = function(v)
+    settings.InfiniteStamina = v
+    pcall(function()
+        LocalPlayer:SetAttribute("UnlimitedStamina", v and true or originalUnlimitedStamina)
+    end)
+end})
+
+-- SETTINGS TAB
+local SettingsTab = Window:Tab({Title = "Settings", Icon = "settings"})
+pcall(function()
+    statusPara = SettingsTab:Paragraph({Title = "Canli Durum", Desc = "Yukleniyor..."})
+end)
+SettingsTab:Slider({Title = "Goal X coordinate", Value = {Min = 100, Max = 300, Default = 191}, Step = 1, Callback = function(v) settings.GoalX = tonumber(v) or 191 end})
+SettingsTab:Toggle({Title = "Mobile toggle button", Value = true, Callback = function(v)
+    settings.MobileButton = v
+    if v then createMobileButton() else destroyMobileButton() end
+end})
+SettingsTab:Button({Title = "Force rescan ball & players", Callback = function()
+    rescanAll()
+    notify("Fuhriz", "Top ve oyuncular yeniden tarandi.", 2)
+end})
+SettingsTab:Button({Title = "Reset stats", Callback = function()
+    for k in pairs(Fuhriz.Stats) do Fuhriz.Stats[k] = 0 end
+    notify("Fuhriz", "Istatistikler sifirlandi.", 2)
+end})
+SettingsTab:Button({Title = "Release all keys", Callback = function()
+    emergencyReleaseKeys()
+    notify("Fuhriz", "Tum tuslar birakildi.", 2)
+end})
+SettingsTab:Button({Title = "Unload Fuhriz", Callback = function() Fuhriz:Unload() end})
+
+createMobileButton()
+GKTab:Select()
+task.delay(0.5, function()
+    if Fuhriz.Alive and Fuhriz.Window then
+        pcall(function()
+            Window:Open()
+            GKTab:Select()
+        end)
+    end
+end)
+notify("Fuhriz v3", "Yuklendi! GK Dogrulugu hazir.", 3)
